@@ -1,4 +1,914 @@
-<?xml version="1.0" encoding="utf-8" standalone="yes"?><rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:content="http://purl.org/rss/1.0/modules/content/" xmlns:dc="http://purl.org/dc/elements/1.1/"><channel><title>OpenShift GitOps – TechBlog about OpenShift/Ansible/Satellite and much more</title><link>https://blog.stderr.at/tags/openshift-gitops/</link><description>TechBlog about OpenShift/Ansible/Satellite and much more</description><generator>Hugo 0.164.0</generator><language>en-us</language><copyright>Toni Schmidbauer &amp; Thomas Jungbauer</copyright><lastBuildDate>Mon, 07 Dec 2026 00:00:00 +0100</lastBuildDate><atom:link href="https://blog.stderr.at/tags/openshift-gitops/index.xml" rel="self" type="application/rss+xml"/><item><title>[Ep.21] One Chart, Many Clusters: The New Repository Layout</title><link>https://blog.stderr.at/gitopscollection/2026-12-07-one-chart-many-clusters-new-repository-layout/</link><guid isPermaLink="true">https://blog.stderr.at/gitopscollection/2026-12-07-one-chart-many-clusters-new-repository-layout/</guid><pubDate>Mon, 07 Dec 2026 00:00:00 +0100</pubDate><dc:creator>Articles by Thomas Jungbauer</dc:creator><category>OpenShift</category><category>GitOps</category><description>Move the cluster configuration from one chart folder per cluster to shared component charts, a catalog and one ApplicationSet per cluster, and learn where to enable, disable and configure every component for a single cluster or a group of clusters.</description><content:encoded><![CDATA[<div class="paragraph">
+<?xml version="1.0" encoding="utf-8" standalone="yes"?><rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:content="http://purl.org/rss/1.0/modules/content/" xmlns:dc="http://purl.org/dc/elements/1.1/"><channel><title>OpenShift GitOps – TechBlog about OpenShift/Ansible/Satellite and much more</title><link>https://blog.stderr.at/tags/openshift-gitops/</link><description>TechBlog about OpenShift/Ansible/Satellite and much more</description><generator>Hugo 0.164.0</generator><language>en-us</language><copyright>Toni Schmidbauer &amp; Thomas Jungbauer</copyright><lastBuildDate>Tue, 08 Dec 2026 00:00:00 +0100</lastBuildDate><atom:link href="https://blog.stderr.at/tags/openshift-gitops/index.xml" rel="self" type="application/rss+xml"/><item><title>[Ep.22] Rendered Manifests with the Argo CD Source Hydrator</title><link>https://blog.stderr.at/gitopscollection/2026-12-08-argocd-source-hydrator/</link><guid isPermaLink="true">https://blog.stderr.at/gitopscollection/2026-12-08-argocd-source-hydrator/</guid><pubDate>Tue, 08 Dec 2026 00:00:00 +0100</pubDate><dc:creator>Articles by Thomas Jungbauer</dc:creator><category>OpenShift</category><category>GitOps</category><description>Enable the Argo CD Source Hydrator (Technology Preview in OpenShift GitOps 1.22), let Argo CD commit the rendered YAML of every environment to its own Git branch and deploy exactly that, with a GitHub App and branch protection.</description><content:encoded><![CDATA[<div class="paragraph">
+<p>At the end of the last article <a href="/gitopscollection/2026-12-07-one-chart-many-clusters-new-repository-layout/">[Ep.21] One Chart, Many Clusters</a> I admitted one weakness of the new (fleet management) layout: a value can come from up to five files, and you need <code>helm template</code> with the right order of value files to see what will actually land on the cluster. But how do you see this <strong>before</strong> Argo CD shows you the diff? I get the same question very often: <em>&#34;I have this change. What exactly will change on the cluster when I now merge this pull request?&#34;</em> With Helm and Kustomize the answer usually is &#34;we will see after the push is done and the YAML has been rendered&#34;.</p>
+</div>
+<div class="paragraph">
+<p>The Argo CD <strong>Source Hydrator</strong> changes that. Argo CD renders the manifests itself, commits the plain YAML of every environment to its own Git branch and deploys only from there. OpenShift GitOps 1.22 ships it as <strong>Technology Preview</strong>. In this article I enable it on the default Argo CD instance, prepare a GitHub repository with a GitHub App and branch protection, and hydrate a small Helm chart into a dev and a prod branch.</p>
+</div>
+<div class="sect1">
+<h2 id="_the_idea_behind_the_source_hydrator">The Idea Behind the Source Hydrator</h2>
+<div class="sectionbody">
+<div class="paragraph">
+<p>Without the hydrator, the repo-server renders Helm or Kustomize on the fly whenever Argo CD refreshes the Application. You can look at the result in the UI or with <code>argocd app diff</code>, and with manual sync you can even review it before it is applied. But the rendered YAML never ends up in Git: it is not part of the pull request, it has no history, and the same commit can render differently after a Helm, Kustomize or Argo CD upgrade.</p>
+</div>
+<div class="paragraph">
+<p>With the hydrator, Argo CD renders the &#34;dry&#34; source and commits the result as plain YAML into Git.
+This implements the <strong>rendered manifests pattern</strong>. Two kinds of configuration live in the repository:</p>
+</div>
+<div class="ulist">
+<ul>
+<li>
+<p>The <strong>dry source</strong>: what you write and review. Kustomize bases and overlays, Helm charts with their value files. In this article that is the branch <code>main</code>.</p>
+</li>
+<li>
+<p>The <strong>hydrated manifests</strong>: the fully rendered YAML, one folder per Application, on a separate branch per environment, for example <code>environment/dev</code>. Nobody edits them by hand. These branches should be protected.</p>
+</li>
+</ul>
+</div>
+<div class="paragraph">
+<p>With the hydrator, the work is split into two parts:</p>
+</div>
+<div class="olist arabic">
+<ol class="arabic">
+<li>
+<p><strong>Hydration</strong>: the application-controller notices a new commit on the dry branch, lets the repo-server render it and hands the result to a new component, the <strong>commit server</strong>. The commit server commits the YAML to the hydrated branch and pushes it.</p>
+</li>
+<li>
+<p><strong>Sync</strong>: Argo CD deploys the hydrated branch, just like any other plain YAML source.</p>
+</li>
+</ol>
+</div>
+<div class="paragraph">
+<div class="imageblock animated-svg" data-animated-svg>
+  <div class="content">
+<svg width="1300" height="520" viewBox="0 0 1300 520" role="img" aria-label="The application-controller reads the dry source from main through the repo-server, hands the rendered YAML to the commit server, which pushes it to environment/dev; Argo CD then syncs the cluster from that hydrated branch." version="1.1" id="as05ccc60-svg-hydration-flow" xmlns="http://www.w3.org/2000/svg">
+  <title id="as05ccc60-title-hydration-flow">The application-controller reads the dry source from main through the repo-server, hands the rendered YAML to the commit server, which pushes it to environment/dev; Argo CD then syncs the cluster from that hydrated branch.</title>
+  <defs id="as05ccc60-defs-hydration-flow">
+    <marker id="as05ccc60-arrow-0F766E" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#0F766E" id="as05ccc60-marker-path-0F766E" /></marker>
+    <marker id="as05ccc60-arrow-C2410C" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#C2410C" id="as05ccc60-marker-path-C2410C" /></marker>
+  </defs>
+  <rect id="as05ccc60-bg" width="1300" height="520" fill="#FFFFFF" />
+
+  <!-- zones -->
+  <rect id="as05ccc60-zone-git" x="20" y="20" width="340" height="480" rx="14" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1.5" />
+  <text id="as05ccc60-label-git" x="40" y="48" font-family="Inter, 'Liberation Sans', Arial, sans-serif" font-size="12" font-weight="700" fill="#4B5563" text-anchor="start">GITHUB: HYDRATOR-DEMO</text>
+  <rect id="as05ccc60-zone-hub" x="400" y="20" width="880" height="480" rx="14" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1.5" />
+  <text id="as05ccc60-label-hub" x="420" y="48" font-family="Inter, 'Liberation Sans', Arial, sans-serif" font-size="12" font-weight="700" fill="#4B5563" text-anchor="start">HUB CLUSTER</text>
+
+  <!-- namespaces -->
+  <rect id="as05ccc60-ns-gitops" x="420" y="60" width="580" height="420" rx="10" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.2" />
+  <text id="as05ccc60-label-ns-gitops" x="436" y="84" font-family="Inter, 'Liberation Sans', Arial, sans-serif" font-size="12" font-weight="700" fill="#C2410C" text-anchor="start">openshift-gitops</text>
+  <rect id="as05ccc60-ns-dev" x="1030" y="60" width="230" height="420" rx="10" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.2" />
+  <text id="as05ccc60-label-ns-dev" x="1046" y="84" font-family="Inter, 'Liberation Sans', Arial, sans-serif" font-size="12" font-weight="700" fill="#C2410C" text-anchor="start">hello-dev</text>
+
+  <!-- Git branches -->
+  <rect id="as05ccc60-rect-main" x="50" y="110" width="280" height="84" rx="10" fill="#E6F4F1" stroke="#0F766E" stroke-width="1.6" />
+  <text id="as05ccc60-title-main" x="66" y="139" font-family="Inter, 'Liberation Sans', Arial, sans-serif" font-size="15" font-weight="700" fill="#0F766E" text-anchor="start">main</text>
+  <text id="as05ccc60-line0-main" x="66" y="162" font-family="Inter, 'Liberation Sans', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#4B5563" text-anchor="start">dry source: Kustomize, Helm</text>
+  <text id="as05ccc60-line1-main" x="66" y="182" font-family="Inter, 'Liberation Sans', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#4B5563" text-anchor="start">people commit here</text>
+
+  <rect id="as05ccc60-rect-envdev" x="50" y="330" width="280" height="84" rx="10" fill="#FFFFFF" stroke="#0F766E" stroke-width="1.6" stroke-dasharray="6 4" />
+  <text id="as05ccc60-title-envdev" x="66" y="359" font-family="Inter, 'Liberation Sans', Arial, sans-serif" font-size="15" font-weight="700" fill="#0F766E" text-anchor="start">environment/dev</text>
+  <text id="as05ccc60-line0-envdev" x="66" y="382" font-family="Inter, 'Liberation Sans', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#4B5563" text-anchor="start">hydrated: hello/manifest.yaml</text>
+  <text id="as05ccc60-line1-envdev" x="66" y="402" font-family="Inter, 'Liberation Sans', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#4B5563" text-anchor="start">only Argo CD pushes here</text>
+
+  <!-- Argo CD components -->
+  <rect id="as05ccc60-rect-reposerver" x="460" y="110" width="230" height="84" rx="10" fill="#FFFFFF" stroke="#0F766E" stroke-width="1.6" />
+  <text id="as05ccc60-title-reposerver" x="476" y="139" font-family="Inter, 'Liberation Sans', Arial, sans-serif" font-size="15" font-weight="700" fill="#0F766E" text-anchor="start">repo-server</text>
+  <text id="as05ccc60-line0-reposerver" x="476" y="162" font-family="Inter, 'Liberation Sans', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#4B5563" text-anchor="start">renders the dry source</text>
+
+  <rect id="as05ccc60-rect-controller" x="740" y="220" width="230" height="84" rx="10" fill="#FFFFFF" stroke="#0F766E" stroke-width="1.6" />
+  <text id="as05ccc60-title-controller" x="756" y="249" font-family="Inter, 'Liberation Sans', Arial, sans-serif" font-size="15" font-weight="700" fill="#0F766E" text-anchor="start">application-controller</text>
+  <text id="as05ccc60-line0-controller" x="756" y="272" font-family="Inter, 'Liberation Sans', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#4B5563" text-anchor="start">hydrator and sync</text>
+
+  <rect id="as05ccc60-rect-commitserver" x="460" y="330" width="230" height="84" rx="10" fill="#E6F4F1" stroke="#0F766E" stroke-width="1.6" />
+  <text id="as05ccc60-title-commitserver" x="476" y="359" font-family="Inter, 'Liberation Sans', Arial, sans-serif" font-size="15" font-weight="700" fill="#0F766E" text-anchor="start">commit-server</text>
+  <text id="as05ccc60-line0-commitserver" x="476" y="382" font-family="Inter, 'Liberation Sans', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#4B5563" text-anchor="start">commits and pushes</text>
+  <text id="as05ccc60-line1-commitserver" x="476" y="402" font-family="Inter, 'Liberation Sans', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#4B5563" text-anchor="start">new with the hydrator</text>
+
+  <!-- workload -->
+  <rect id="as05ccc60-rect-workload" x="1050" y="220" width="190" height="84" rx="10" fill="#FDF0E8" stroke="#C2410C" stroke-width="1.6" />
+  <text id="as05ccc60-title-workload" x="1066" y="249" font-family="Inter, 'Liberation Sans', Arial, sans-serif" font-size="15" font-weight="700" fill="#C2410C" text-anchor="start">hello</text>
+  <text id="as05ccc60-line0-workload" x="1066" y="272" font-family="Inter, 'Liberation Sans', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#4B5563" text-anchor="start">Deployment, ConfigMap</text>
+
+  <!-- hydration flow (teal) -->
+  <path id="as05ccc60-flow-main-reposerver" d="M 330 152 L 458 152" fill="none" stroke="#0F766E" stroke-width="2" marker-end="url(#as05ccc60-arrow-0F766E)" />
+  <text id="as05ccc60-flowlabel-main-reposerver" x="394" y="142" font-family="Inter, 'Liberation Sans', Arial, sans-serif" font-size="11.5" font-weight="400" fill="#0F766E" text-anchor="middle">1 dry source</text>
+  <path id="as05ccc60-flow-reposerver-controller" d="M 690 152 C 780 152, 855 160, 855 218" fill="none" stroke="#0F766E" stroke-width="2" marker-end="url(#as05ccc60-arrow-0F766E)" />
+  <text id="as05ccc60-flowlabel-reposerver-controller" x="800" y="142" font-family="Inter, 'Liberation Sans', Arial, sans-serif" font-size="11.5" font-weight="400" fill="#0F766E" text-anchor="middle">2 rendered YAML</text>
+  <path id="as05ccc60-flow-controller-commitserver" d="M 820 304 C 820 372, 760 372, 692 372" fill="none" stroke="#0F766E" stroke-width="2" marker-end="url(#as05ccc60-arrow-0F766E)" />
+  <text id="as05ccc60-flowlabel-controller-commitserver" x="830" y="340" font-family="Inter, 'Liberation Sans', Arial, sans-serif" font-size="11.5" font-weight="400" fill="#0F766E" text-anchor="start">3 manifests</text>
+  <path id="as05ccc60-flow-commitserver-envdev" d="M 460 372 L 332 372" fill="none" stroke="#0F766E" stroke-width="2" marker-end="url(#as05ccc60-arrow-0F766E)" />
+  <text id="as05ccc60-flowlabel-commitserver-envdev" x="394" y="362" font-family="Inter, 'Liberation Sans', Arial, sans-serif" font-size="11.5" font-weight="400" fill="#0F766E" text-anchor="middle">4 git push</text>
+
+  <!-- sync flow (orange) -->
+  <path id="as05ccc60-flow-envdev-controller" d="M 190 414 L 190 446 Q 190 456 200 456 L 900 456 Q 910 456 910 446 L 910 306" fill="none" stroke="#C2410C" stroke-width="2" marker-end="url(#as05ccc60-arrow-C2410C)" />
+  <text id="as05ccc60-flowlabel-envdev-controller" x="560" y="448" font-family="Inter, 'Liberation Sans', Arial, sans-serif" font-size="11.5" font-weight="400" fill="#C2410C" text-anchor="middle">5 sync from environment/dev</text>
+  <path id="as05ccc60-flow-controller-workload" d="M 970 262 L 1048 262" fill="none" stroke="#C2410C" stroke-width="2" marker-end="url(#as05ccc60-arrow-C2410C)" />
+  <text id="as05ccc60-flowlabel-controller-workload" x="1009" y="252" font-family="Inter, 'Liberation Sans', Arial, sans-serif" font-size="11.5" font-weight="400" fill="#C2410C" text-anchor="middle">6 apply</text>
+<circle class="flow-dot" style="--d:0.20s" visibility="hidden" r="4.5" fill="#0F766E" stroke="#FFFFFF" stroke-width="1.5"><animateMotion path="M 330 152 L 458 152" begin="indefinite" data-begin="0.20" dur="1.07s" repeatCount="indefinite" calcMode="linear"/></circle>
+  <circle class="flow-dot" style="--d:0.80s" visibility="hidden" r="4.5" fill="#0F766E" stroke="#FFFFFF" stroke-width="1.5"><animateMotion path="M 690 152 C 780 152, 855 160, 855 218" begin="indefinite" data-begin="0.80" dur="1.64s" repeatCount="indefinite" calcMode="linear"/></circle>
+  <circle class="flow-dot" style="--d:1.40s" visibility="hidden" r="4.5" fill="#0F766E" stroke="#FFFFFF" stroke-width="1.5"><animateMotion path="M 820 304 C 820 372, 760 372, 692 372" begin="indefinite" data-begin="1.40" dur="1.39s" repeatCount="indefinite" calcMode="linear"/></circle>
+  <circle class="flow-dot" style="--d:2.00s" visibility="hidden" r="4.5" fill="#0F766E" stroke="#FFFFFF" stroke-width="1.5"><animateMotion path="M 460 372 L 332 372" begin="indefinite" data-begin="2.00" dur="1.07s" repeatCount="indefinite" calcMode="linear"/></circle>
+  <circle class="flow-dot" style="--d:2.60s" visibility="hidden" r="4.5" fill="#C2410C" stroke="#FFFFFF" stroke-width="1.5"><animateMotion path="M 190 414 L 190 446 Q 190 456 200 456 L 900 456 Q 910 456 910 446 L 910 306" begin="indefinite" data-begin="2.60" dur="7.54s" repeatCount="indefinite" calcMode="linear"/></circle>
+  <circle class="flow-dot" style="--d:3.20s" visibility="hidden" r="4.5" fill="#C2410C" stroke="#FFFFFF" stroke-width="1.5"><animateMotion path="M 970 262 L 1048 262" begin="indefinite" data-begin="3.20" dur="0.65s" repeatCount="indefinite" calcMode="linear"/></circle>
+  </svg>
+</div>
+  <div class="title">Argo CD renders the dry source, the commit server pushes the result to environment/dev, and the cluster is synced from that branch</div>
+</div>
+
+</div>
+<div class="paragraph">
+<p>Why bother with hydration? Two reasons might be considered:</p>
+</div>
+<div class="ulist">
+<ul>
+<li>
+<p><strong>You see the real diff.</strong> A new chart version, a changed Kustomize base or a different value file shows up as a plain YAML diff on the environment branch. Reviewers no longer have to render things manually.</p>
+</li>
+<li>
+<p><strong>What is in Git is what is deployed.</strong> Rendering happens once per dry commit, and the result is stored. You have the history and everything that Git brings with it.</p>
+</li>
+</ul>
+</div>
+<div class="sect2">
+<h3 id="_support_status">Support Status</h3>
+<div class="admonitionblock warning">
+<table>
+<tbody><tr>
+<td class="icon">
+<i class="fa icon-warning" title="Warning"></i>
+</td>
+<td class="content">
+In OpenShift GitOps 1.22 the Source Hydrator is a <strong>Technology Preview</strong> feature.
+</td>
+</tr>
+</tbody></table>
+</div>
+<hr/>
+</div>
+</div>
+</div>
+<div class="sect1">
+<h2 id="_prerequisites">Prerequisites</h2>
+<div class="sectionbody">
+<div class="ulist">
+<ul>
+<li>
+<p>OpenShift GitOps <strong>1.22</strong>.</p>
+</li>
+<li>
+<p>A GitHub account or organisation where you can create a repository, a GitHub App and a ruleset.</p>
+</li>
+<li>
+<p><code>oc</code>, <code>git</code>, <code>helm</code> and optionally the <code>argocd</code> and <code>gh</code> CLI on your workstation.</p>
+</li>
+<li>
+<p>The cluster can reach <code>github.com</code> and <code>api.github.com</code> on port 443, directly or through the cluster-wide proxy.</p>
+</li>
+</ul>
+</div>
+<div class="admonitionblock note">
+<table>
+<tbody><tr>
+<td class="icon">
+<i class="fa icon-note" title="Note"></i>
+</td>
+<td class="content">
+This will work with other Git services as well, but I could not test them.
+</td>
+</tr>
+</tbody></table>
+</div>
+<hr/>
+</div>
+</div>
+<div class="sect1">
+<h2 id="_step_1_enable_the_source_hydrator">Step 1: Enable the Source Hydrator</h2>
+<div class="sectionbody">
+<div class="paragraph">
+<p>The feature is switched on in the <code>ArgoCD</code> resource. with a single <code>enabled</code> flag. Besides that we configure the <code>commitServer</code> which commits the hydrated result back to Git. We configure the server with the environment variable <code>ARGOCD_HYDRATOR_ENABLED</code>. This simply tells the UI that hydration is enabled and shows the hydration status.</p>
+</div>
+<div class="paragraph">
+<p>Modify the Argo CD resource and add the following items:</p>
+</div>
+<div class="listingblock linenums">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-yaml hljs" data-lang="yaml">...
+spec:
+  sourceHydrator:
+    enabled: true <i class="conum" data-value="1"></i><b>(1)</b>
+  commitServer: <i class="conum" data-value="2"></i><b>(2)</b>
+    logLevel: info
+    resources:
+      requests:
+        cpu: 50m
+        memory: 128Mi
+      limits:
+        memory: 512Mi
+  server:
+    env:
+      - name: ARGOCD_HYDRATOR_ENABLED
+        value: &#34;true&#34;
+...</code></pre>
+</div>
+</div>
+<div class="colist arabic">
+<table>
+<tbody><tr>
+<td><i class="conum" data-value="1"></i><b>1</b></td>
+<td>Deploys the commit server and enables the hydrator in the application-controller.</td>
+</tr>
+<tr>
+<td><i class="conum" data-value="2"></i><b>2</b></td>
+<td>Optional, It accepts log level and format, resources, environment variables, labels, annotations and init containers.</td>
+</tr>
+</tbody></table>
+</div>
+<div class="paragraph">
+<p>Verify that the commit server is running:</p>
+</div>
+<div class="listingblock linenums">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-bash hljs" data-lang="bash">oc get argocd openshift-gitops -n openshift-gitops -o jsonpath=&#39;{.status.commitServer}{&#34;\n&#34;}&#39;
+oc get pods -n openshift-gitops | grep commit-server</code></pre>
+</div>
+</div>
+</div>
+</div>
+<div class="sect1">
+<h2 id="_step_2_the_github_app">Step 2: The GitHub App</h2>
+<div class="sectionbody">
+<div class="paragraph">
+<p>Argo CD needs to <strong>write</strong> to the repository now. A <strong>GitHub App</strong> is the cleanest option: it is installed on single repositories, it gets short-lived tokens, and no personal account is involved. A fine-grained personal access token of a machine user or a deploy key with write access works as well.</p>
+</div>
+<div class="paragraph">
+<p>Create the repository <code>hydrator-demo</code> (default branch <code>main</code>) first. I made it public and you can review it <a href="https://github.com/tjungbauer/hydrator-demo" rel="noopener" target="_blank">here</a>: it contains nothing but a demo chart.
+The ruleset we are going to create in Step 3 only work on public repositories when you have a Github free account.</p>
+</div>
+<div class="paragraph">
+<p>After you have selected or created the repository, create the app under <strong>(Personal) Settings → Developer settings → GitHub Apps → New GitHub App</strong>:</p>
+</div>
+<table class="tableblock frame-all grid-all stretch">
+<colgroup>
+<col style="width: 33.3333%;"/>
+<col style="width: 66.6667%;"/>
+</colgroup>
+<thead>
+<tr>
+<th class="tableblock halign-left valign-top">Field</th>
+<th class="tableblock halign-left valign-top">Value</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock">GitHub App name</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">For example: &lt;your-account&gt;-argocd-hydrator</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Homepage URL</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><a class="bare" href="https://github.com/&lt;your-account&gt;/hydrator-demo">https://github.com/&lt;your-account&gt;/hydrator-demo</a></p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Webhook</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Disabled (uncheck <strong>Active</strong>)</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Repository permissions</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><strong>Contents</strong>: Read and write. <strong>Metadata</strong>: Read-only (set automatically).</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Where can this GitHub App be installed?</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Only on this account</p></td>
+</tr>
+</tbody>
+</table>
+<div class="paragraph">
+<p>Then:</p>
+</div>
+<div class="olist arabic">
+<ol class="arabic">
+<li>
+<p>You must generate a private key and save the <code>.pem</code> file.</p>
+</li>
+<li>
+<p>Note the <strong>App ID</strong> from the <strong>General</strong> page of the app.</p>
+</li>
+<li>
+<p>Install the app into your account (click <strong>Install app</strong> on the left sidebar and select only the <code>hydrator-demo</code> repository). The <strong>Installation ID</strong> is the number at the end of the URL of the installation settings page.</p>
+</li>
+</ol>
+</div>
+<div class="paragraph">
+<p>Store the values in variables, as we need them several times in the next sections:</p>
+</div>
+<div class="listingblock linenums">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-bash hljs" data-lang="bash">export GH_ORG=&lt;your-github-account&gt;
+export GH_REPO=hydrator-demo
+export GH_APP_ID=&lt;app-id&gt;
+export GH_APP_INSTALLATION_ID=&lt;installation-id&gt;
+export GH_APP_SLUG=&lt;app-name&gt;
+export GH_APP_KEY=~/Downloads/&lt;your-app&gt;.private-key.pem</code></pre>
+</div>
+</div>
+<div class="sect2">
+<h3 id="_who_is_the_author_of_a_hydrated_commit">Who Is the Author of a Hydrated Commit?</h3>
+<div class="paragraph">
+<p>By default the hydrated commits are authored by <code>Argo CD &lt;<a href="mailto:argo-cd@example.com">argo-cd@example.com</a>&gt;</code>. I personally prefer to see the app in the Git history. Every GitHub App has a bot user, and its noreply address is built from the bot user ID and the app name.</p>
+</div>
+<div class="paragraph">
+<p>The following command requires <strong>gh</strong> command and looks up the ID. Then we patch the ArgoCD resource in the <code>openshift-gitops</code> namespace with some extra configuration:</p>
+</div>
+<div class="listingblock linenums">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-bash hljs" data-lang="bash">BOT_ID=$(gh api &#34;/users/${GH_APP_SLUG}%5Bbot%5D&#34; --jq .id)
+
+oc patch argocd openshift-gitops -n openshift-gitops --type merge -p &#34;
+spec:
+  extraConfig: <i class="conum" data-value="1"></i><b>(1)</b>
+    commit.author.name: \&#34;${GH_APP_SLUG}[bot]\&#34;
+    commit.author.email: \&#34;${BOT_ID}+${GH_APP_SLUG}[bot]@users.noreply.github.com\&#34;
+&#34;</code></pre>
+</div>
+</div>
+<div class="colist arabic">
+<table>
+<tbody><tr>
+<td><i class="conum" data-value="1"></i><b>1</b></td>
+<td><code>extraConfig</code> adds keys to the ConfigMap <code>argocd-cm</code>. The commit server reads <code>commit.author.name</code> and <code>commit.author.email</code> from there.</td>
+</tr>
+</tbody></table>
+</div>
+</div>
+</div>
+</div>
+<div class="sect1">
+<h2 id="_step_3_the_dry_source_and_the_branch_layout">Step 3: The Dry Source and the Branch Layout</h2>
+<div class="sectionbody">
+<div class="paragraph">
+<p>For the test I am using a small, non-complex application. It is an Apache httpd with a ConfigMap, packaged as a Helm chart with one value file per environment and one default values file. Clone the empty repository and create the following files in the <code>main</code> branch:</p>
+</div>
+<div class="admonitionblock tip">
+<table>
+<tbody><tr>
+<td class="icon">
+<i class="fa icon-tip" title="Tip"></i>
+</td>
+<td class="content">
+The complete chart is in my repository <a href="https://github.com/tjungbauer/hydrator-demo" rel="noopener" target="_blank">tjungbauer/hydrator-demo</a>. You can copy the files from there, but you still need your <strong>own</strong> repository: Argo CD pushes the hydrated branches into it, so it must be one your GitHub App is installed on.
+</td>
+</tr>
+</tbody></table>
+</div>
+<div class="listingblock linenums">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-bash hljs" data-lang="bash">hydrator-demo/ # (branch main)
+└── apps/hello/
+    ├── Chart.yaml
+    ├── values.yaml
+    ├── values-dev.yaml
+    ├── values-prod.yaml
+    └── templates/
+        ├── configmap.yaml
+        └── deployment.yaml</code></pre>
+</div>
+</div>
+<div class="listingblock linenums">
+<div class="title">apps/hello/Chart.yaml</div>
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-yaml hljs" data-lang="yaml">apiVersion: v2
+name: hello
+description: Small demo application for the Argo CD Source Hydrator
+type: application
+version: 0.1.0</code></pre>
+</div>
+</div>
+<div class="listingblock linenums">
+<div class="title">apps/hello/values.yaml</div>
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-yaml hljs" data-lang="yaml">greeting: &#34;hello from default&#34;
+replicas: 1
+image: registry.access.redhat.com/ubi9/httpd-24 <i class="conum" data-value="1"></i><b>(1)</b></code></pre>
+</div>
+</div>
+<div class="colist arabic">
+<table>
+<tbody><tr>
+<td><i class="conum" data-value="1"></i><b>1</b></td>
+<td>Fine for a lab. In real applications pin the tag or, better, the digest. More on that in <a href="#_things_to_keep_in_mind">Things to Keep in Mind</a>.</td>
+</tr>
+</tbody></table>
+</div>
+<div class="listingblock linenums">
+<div class="title">apps/hello/values-dev.yaml</div>
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-yaml hljs" data-lang="yaml">greeting: &#34;hello from dev&#34;</code></pre>
+</div>
+</div>
+<div class="listingblock linenums">
+<div class="title">apps/hello/values-prod.yaml</div>
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-yaml hljs" data-lang="yaml">greeting: &#34;hello from prod&#34;
+replicas: 2</code></pre>
+</div>
+</div>
+<div class="listingblock linenums">
+<div class="title">apps/hello/templates/configmap.yaml</div>
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-yaml hljs" data-lang="yaml">apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Chart.Name }}-config
+data:
+  GREETING: {{ .Values.greeting | quote }}</code></pre>
+</div>
+</div>
+<div class="listingblock linenums">
+<div class="title">apps/hello/templates/deployment.yaml</div>
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-yaml hljs" data-lang="yaml">apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Chart.Name }}
+spec:
+  replicas: {{ .Values.replicas }}
+  selector:
+    matchLabels:
+      app: {{ .Chart.Name }}
+  template:
+    metadata:
+      labels:
+        app: {{ .Chart.Name }}
+    spec:
+      containers:
+        - name: httpd
+          image: {{ .Values.image }}
+          envFrom:
+            - configMapRef:
+                name: {{ .Chart.Name }}-config
+          ports:
+            - containerPort: 8080
+          resources:
+            requests:
+              cpu: 10m
+              memory: 64Mi</code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>The resource names come from the chart name and not from <code>.Release.Name</code>. Argo CD uses the Application name as release name, so <code>hello-dev</code> and <code>hello-prod</code> would otherwise produce different object names per environment.</p>
+</div>
+<div class="paragraph">
+<p>Check that the chart renders for both environments and make sure everything is pushed to Git:</p>
+</div>
+<div class="listingblock linenums">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-bash hljs" data-lang="bash">helm lint apps/hello
+helm template hello apps/hello -f apps/hello/values-dev.yaml
+helm template hello apps/hello -f apps/hello/values-prod.yaml</code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>That is all on <code>main</code>. The environment branches are <strong>not</strong> created by hand. If a target branch does not exist, the commit server creates it as an orphan branch on the first hydration. It contains only rendered output and no history of <code>main</code>.</p>
+</div>
+<div class="imageblock">
+<div class="content">
+<img src="/gitopscollection/images/ep-22/branch-layout.svg" alt="Branch main with the Helm chart and its value files" width="hydrated into environment/dev and environment/prod"/>
+</div>
+<div class="title">Figure 1. One repository, two kinds of branches: people change main, Argo CD writes the environment branches</div>
+</div>
+<div class="sect2">
+<h3 id="_protect_the_environment_branches">Protect the Environment Branches</h3>
+<div class="paragraph">
+<p><strong>Argo CD should be the only one who pushes to</strong> <code>environment/*</code>.</p>
+</div>
+<div class="paragraph">
+<p>If someone fixes a value directly in a hydrated branch, the next hydration overwrites it, and in the meantime Git and the dry source tell two different stories.</p>
+</div>
+<div class="paragraph">
+<p>Create a ruleset under <strong>Repository → Settings → Rulesets → New branch ruleset</strong>:</p>
+</div>
+<table class="tableblock frame-all grid-all stretch">
+<colgroup>
+<col style="width: 33.3333%;"/>
+<col style="width: 66.6667%;"/>
+</colgroup>
+<thead>
+<tr>
+<th class="tableblock halign-left valign-top">Field</th>
+<th class="tableblock halign-left valign-top">Value</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Ruleset name</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>hydrated-branches</code></p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Enforcement status</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Active</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Bypass list</p></td>
+<td class="tableblock halign-left valign-top"><div class="content"><div class="paragraph">
+<p>Your GitHub App, <strong>Always allow</strong>.<br/>
+We called it: &lt;your-account&gt;-argocd-hydrator</p>
+</div></div></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Target branches</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Include by pattern: <code>environment/*</code></p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Rules</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Restrict creations, Restrict updates, Restrict deletions, Block force pushes</p></td>
+</tr>
+</tbody>
+</table>
+<div class="paragraph">
+<p>Because the app is in the bypass list, it can still create and update the branches. Everybody else gets rejected.</p>
+</div>
+<div class="admonitionblock important">
+<table>
+<tbody><tr>
+<td class="icon">
+<i class="fa icon-important" title="Important"></i>
+</td>
+<td class="content">
+Rulesets and branch protection need a <strong>public</strong> repository, or a paid plan (GitHub Pro, Team or Enterprise) for private repositories. On GitHub Free with a private repository the ruleset dialog simply does nothing, and the API answers with <code>Upgrade to GitHub Pro or make this repository public to enable this feature. (HTTP 403)</code>. I fell into that trap myself.
+</td>
+</tr>
+</tbody></table>
+</div>
+</div>
+</div>
+</div>
+<div class="sect1">
+<h2 id="_step_4_repository_credentials">Step 4: Repository Credentials</h2>
+<div class="sectionbody">
+<div class="paragraph">
+<p>The hydrator needs <strong>two</strong> secrets for the same repository: one for <strong>reading</strong> (label value <code>repository</code>) and one for <strong>writing</strong> (<code>repository-write</code>). The repo-server uses the first one to read the dry source and the hydrated branches. Only the commit server uses the second one. Argo CD keeps them apart on purpose, so a read credential can never be used to push.</p>
+</div>
+<div class="paragraph">
+<p>In Step 2 we created a bunch of environment variables. We will use them now to create the two secrets including their labels:</p>
+</div>
+<div class="listingblock linenums">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-bash hljs" data-lang="bash">oc create secret generic ${GH_REPO}-repository -n openshift-gitops \
+  --from-literal=type=git \
+  --from-literal=url=https://github.com/${GH_ORG}/${GH_REPO} \
+  --from-literal=githubAppID=${GH_APP_ID} \
+  --from-literal=githubAppInstallationID=${GH_APP_INSTALLATION_ID} \
+  --from-file=githubAppPrivateKey=${GH_APP_KEY}
+
+oc label secret ${GH_REPO}-repository -n openshift-gitops \
+  argocd.argoproj.io/secret-type=repository
+
+oc create secret generic ${GH_REPO}-repository-write -n openshift-gitops \
+  --from-literal=type=git \
+  --from-literal=url=https://github.com/${GH_ORG}/${GH_REPO} \
+  --from-literal=githubAppID=${GH_APP_ID} \
+  --from-literal=githubAppInstallationID=${GH_APP_INSTALLATION_ID} \
+  --from-file=githubAppPrivateKey=${GH_APP_KEY}
+
+oc label secret ${GH_REPO}-repository-write -n openshift-gitops \
+  argocd.argoproj.io/secret-type=repository-write</code></pre>
+</div>
+</div>
+<div class="admonitionblock tip">
+<table>
+<tbody><tr>
+<td class="icon">
+<i class="fa icon-tip" title="Tip"></i>
+</td>
+<td class="content">
+For many repositories in the same organisation, use credential templates with a URL prefix such as <a class="bare" href="https://github.com/&lt;org&gt;">https://github.com/&lt;org&gt;</a>;  The label values are <code>repo-creds</code> and <code>repo-write-creds</code>.
+</td>
+</tr>
+</tbody></table>
+</div>
+</div>
+</div>
+<div class="sect1">
+<h2 id="_step_5_two_hydrated_applications">Step 5: Two Hydrated Applications</h2>
+<div class="sectionbody">
+<div class="paragraph">
+<p>First we will create and label the namespaces: <code>hello-dev</code> and <code>hello-prod</code>. The default instance may only manage namespaces that carry the <code>managed-by</code> label:</p>
+</div>
+<div class="listingblock linenums">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-bash hljs" data-lang="bash">for env in dev prod; do
+  oc create namespace hello-${env}
+  oc label namespace hello-${env} argocd.argoproj.io/managed-by=openshift-gitops
+done</code></pre>
+</div>
+</div>
+<div class="admonitionblock note">
+<table>
+<tbody><tr>
+<td class="icon">
+<i class="fa icon-note" title="Note"></i>
+</td>
+<td class="content">
+We do this by hand instead of via GitOps, since this is only a test.
+</td>
+</tr>
+</tbody></table>
+</div>
+<div class="paragraph">
+<p>Now we create the Applications. The difference from a normal Application: <code>spec.sourceHydrator</code> replaces <code>spec.source</code>.</p>
+</div>
+<div class="listingblock linenums">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-bash hljs" data-lang="bash">cat &lt;&lt;EOF | oc apply -f -
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: hello-dev
+  namespace: openshift-gitops
+spec:
+  project: default <i class="conum" data-value="1"></i><b>(1)</b>
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: hello-dev
+  sourceHydrator:
+    drySource: <i class="conum" data-value="2"></i><b>(2)</b>
+      repoURL: https://github.com/${GH_ORG}/${GH_REPO}
+      targetRevision: main
+      path: apps/hello
+      helm:
+        valueFiles: <i class="conum" data-value="3"></i><b>(3)</b>
+          - values-dev.yaml
+    syncSource: <i class="conum" data-value="4"></i><b>(4)</b>
+      targetBranch: environment/dev
+      path: hello <i class="conum" data-value="5"></i><b>(5)</b>
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: hello-prod
+  namespace: openshift-gitops
+spec:
+  project: default
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: hello-prod
+  sourceHydrator:
+    drySource:
+      repoURL: https://github.com/${GH_ORG}/${GH_REPO}
+      targetRevision: main
+      path: apps/hello
+      helm:
+        valueFiles:
+          - values-prod.yaml
+    syncSource:
+      targetBranch: environment/prod
+      path: hello
+  # no automated sync for prod: review the hydrated diff first <i class="conum" data-value="6"></i><b>(6)</b>
+EOF</code></pre>
+</div>
+</div>
+<div class="colist arabic">
+<table>
+<tbody><tr>
+<td><i class="conum" data-value="1"></i><b>1</b></td>
+<td>The hydrator checks both the dry and the sync repository against <code>sourceRepos</code> of the AppProject. <code>default</code> allows everything, a dedicated project must list the repository.</td>
+</tr>
+<tr>
+<td><i class="conum" data-value="2"></i><b>2</b></td>
+<td>Where the dry source lives. Only Git is supported, not OCI. Options for Helm, Kustomize, directory or plugins go here, just like under <code>spec.source</code>.</td>
+</tr>
+<tr>
+<td><i class="conum" data-value="3"></i><b>3</b></td>
+<td>The value file of the environment, relative to the chart folder. <code>values.yaml</code> is always used first, just like with <code>helm template</code>.</td>
+</tr>
+<tr>
+<td><i class="conum" data-value="4"></i><b>4</b></td>
+<td>The hydrated branch that Argo CD syncs from. <code>syncSource.repoURL</code> is optional and defaults to the dry repository. Set it if you want the rendered output in a separate repository.</td>
+</tr>
+<tr>
+<td><i class="conum" data-value="5"></i><b>5</b></td>
+<td>The folder for the rendered manifests. It is required and must not be the repository root (<code>&#34;&#34;</code> or <code>.</code>). The hydrator never writes to the root, so a README or CI files there are safe.</td>
+</tr>
+<tr>
+<td><i class="conum" data-value="6"></i><b>6</b></td>
+<td>Hydration still happens for prod. Only the sync waits for us.</td>
+</tr>
+</tbody></table>
+</div>
+<div class="paragraph">
+<p>Check the hydration status of both Applications:</p>
+</div>
+<div class="listingblock linenums">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-bash hljs" data-lang="bash">for app in hello-dev hello-prod; do
+  oc get application.argoproj.io ${app} -n openshift-gitops -o jsonpath=&#39;{.metadata.name}{&#34;  &#34;}{.status.sourceHydrator.currentOperation.phase}{&#34;  dry=&#34;}{.status.sourceHydrator.currentOperation.drySHA}{&#34;  hydrated=&#34;}{.status.sourceHydrator.currentOperation.hydratedSHA}{&#34;\n&#34;}&#39;
+done</code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>Expected output:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-none hljs">hello-dev  Hydrated  dry=3f1c9e2...  hydrated=a84d0b7...
+hello-prod  Hydrated  dry=3f1c9e2...  hydrated=5e27c11...</code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>The phase is <code>Hydrating</code> while the work is running and <code>Failed</code> if something went wrong. In that case <code>.status.sourceHydrator.currentOperation.message</code> tells you why. Both Applications point to the <strong>same</strong> dry commit, but each has its own hydrated commit on its own branch.</p>
+</div>
+<div class="paragraph">
+<p><code>hello-dev</code> syncs automatically. <code>hello-prod</code> is <code>OutOfSync</code> and waits:</p>
+</div>
+<div class="imageblock">
+<div class="content">
+<img src="/gitopscollection/images/ep-22/argocd-hydrator-hello-apps.png" alt="Argo CD UI with hello-dev Healthy" width="Hydrated and Synced" height="and hello-prod Missing"/>
+</div>
+<div class="title">Figure 2. Both Applications are hydrated: hello-dev is synced from environment/dev, hello-prod waits for a manual sync</div>
+</div>
+</div>
+</div>
+<div class="sect1">
+<h2 id="_step_6_what_ended_up_in_git">Step 6: What Ended Up in Git</h2>
+<div class="sectionbody">
+<div class="paragraph">
+<p>Fetch the repository and look at the new branches:</p>
+</div>
+<div class="listingblock linenums">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-bash hljs" data-lang="bash">git fetch origin
+git branch -r
+git log -1 --format=&#39;%an &lt;%ae&gt;%n%s&#39; origin/environment/dev</code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>Expected output:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-none hljs">  origin/environment/dev
+  origin/environment/prod
+  origin/main
+
+hydrator-demo-bot[bot] &lt;12345678+hydrator-demo-bot[bot]@users.noreply.github.com&gt;
+3f1c9e2: first commit</code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>In every application folder, Argo CD automatically creates:</p>
+</div>
+<table class="tableblock frame-all grid-all stretch">
+<colgroup>
+<col style="width: 25%;"/>
+<col style="width: 75%;"/>
+</colgroup>
+<thead>
+<tr>
+<th class="tableblock halign-left valign-top">File</th>
+<th class="tableblock halign-left valign-top">Content</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>manifest.yaml</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">All rendered resources of the Application. The file is completely rewritten on every hydration.</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>hydrator.metadata</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">JSON with the dry commit the output was rendered from: SHA, repository URL, author, subject, date and optional references to the code commit.</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>README.md</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Instructions on how to reproduce the rendering from the dry commit. The text can be changed with the template <code>sourceHydrator.readmeMessageTemplate</code> in <code>argocd-cm</code>.</p></td>
+</tr>
+</tbody>
+</table>
+<div class="paragraph">
+<p><code>hydrator.metadata</code> is the link back from &#34;what runs&#34; to &#34;who changed what&#34;. It looks similar to this:</p>
+</div>
+<div class="listingblock linenums">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-json hljs" data-lang="json">{
+  &#34;author&#34;: &#34;Thomas Jungbauer &lt;thomas@example.com&gt;&#34;,
+  &#34;subject&#34;: &#34;hello: dry source for dev and prod&#34;,
+  &#34;date&#34;: &#34;2026-12-08T10:15:42+01:00&#34;,
+  &#34;drySha&#34;: &#34;3f1c9e2d6b0f4c7a9e8d1b2c3a4f5e6d7c8b9a0f&#34;,
+  &#34;repoURL&#34;: &#34;https://github.com/&lt;your-github-account&gt;/hydrator-demo&#34;
+}</code></pre>
+</div>
+</div>
+</div>
+</div>
+<div class="sect1">
+<h2 id="_step_7_a_real_change">Step 7: A Real Change</h2>
+<div class="sectionbody">
+<div class="paragraph">
+<p>Let’s simulate a real change and modify the greeting for dev on the branch <code>main</code>. To do so, we simply change <code>apps/hello/values-dev.yaml</code>:</p>
+</div>
+<div class="listingblock linenums">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-bash hljs" data-lang="bash">sed -i.bak &#39;s/hello from dev/hello from dev, version 2/&#39; apps/hello/values-dev.yaml &amp;&amp; rm apps/hello/values-dev.yaml.bak</code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>Commit and push this change to git into the <code>main</code> branch.</p>
+</div>
+<div class="paragraph">
+<p>Argo CD notices the new dry commit with the next refresh. To avoid waiting a few minutes, request an immediate hydration:</p>
+</div>
+<div class="listingblock linenums">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-bash hljs" data-lang="bash">oc annotate application.argoproj.io hello-dev -n openshift-gitops argocd.argoproj.io/hydrate=normal --overwrite   <i class="conum" data-value="1"></i><b>(1)</b></code></pre>
+</div>
+</div>
+<div class="colist arabic">
+<table>
+<tbody><tr>
+<td><i class="conum" data-value="1"></i><b>1</b></td>
+<td><code>normal</code> hydrates only if the dry source changed, <code>hard</code> hydrates unconditionally. The controller removes the annotation when it is done.</td>
+</tr>
+</tbody></table>
+</div>
+<div class="paragraph">
+<p>Then compare the branches:</p>
+</div>
+<div class="listingblock linenums">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-bash hljs" data-lang="bash">git fetch origin
+git diff origin/environment/dev~1 origin/environment/dev -- hello/manifest.yaml
+git log --oneline -1 origin/environment/prod</code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>The result should be:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-diff hljs" data-lang="diff">[...]
+@@ -1,6 +1,6 @@
+ apiVersion: v1
+ data:
+-  GREETING: hello from dev
++  GREETING: hello from dev, version 2
+ kind: ConfigMap
+ metadata:
+   name: hello-config</code></pre>
+</div>
+</div>
+<div class="sect2">
+<h3 id="_what_happened">What happened?</h3>
+<div class="paragraph">
+<p>One changed line on <code>environment/dev</code>. Argo CD automatically updated the <code>manifest.yaml</code>.</p>
+</div>
+<div class="paragraph">
+<p>And <code>environment/prod</code>? It has <strong>no</strong> new commit, because <code>values-prod.yaml</code> did not change and the chart renders the same YAML for prod as before. If the rendered output does not change, the hydrator does not commit. The history of an environment branch shows only the changes that really reach that environment.</p>
+</div>
+<div class="paragraph">
+<p>Now imagine the same with a change in a template or in <code>values.yaml</code>, or with a new version of a chart you depend on. The diff on each environment branch shows what will happen there, before anything is synced.</p>
+</div>
+<hr/>
+</div>
+</div>
+</div>
+<div class="sect1">
+<h2 id="_things_to_keep_in_mind">Things to Keep in Mind</h2>
+<div class="sectionbody">
+<div class="ulist">
+<ul>
+<li>
+<p><strong>Technology Preview</strong>: officially not supported in production in OpenShift GitOps 1.22, and the API may still change.</p>
+</li>
+<li>
+<p><strong>No secrets in the rendered output.</strong> Do not combine the hydrator with tools that inject secrets during rendering, such as Helm with SOPS or the Argo CD Vault Plugin. The secrets would be committed in clear text. Use the External Secrets Operator or Sealed Secrets, which only put a reference into Git.</p>
+</li>
+<li>
+<p><strong>Rendering must be deterministic.</strong> Pin chart versions and image tags and avoid <code>randAlphaNum</code>, <code>now</code> or generated certificates in templates.</p>
+</li>
+<li>
+<p><strong>One branch, one Argo CD instance.</strong> Two instances must never hydrate into the same repository and branch.</p>
+</li>
+<li>
+<p><strong>The hydrator does not clean up.</strong> It only rewrites <code>manifest.yaml</code>. If you change <code>syncSource.path</code> or delete an Application, the old folder stays on the branch until you remove it.</p>
+</li>
+<li>
+<p><strong>Project-scoped push secrets</strong> only work if all Applications that write to the same repository and branch belong to the same AppProject. Otherwise you need a global push secret, like in this article.</p>
+</li>
+</ul>
+</div>
+</div>
+</div>
+<div class="sect1">
+<h2 id="_summary">Summary</h2>
+<div class="sectionbody">
+<div class="paragraph">
+<p>The Source Hydrator moves rendering from &#34;somewhere during the sync&#34; to &#34;once per commit, stored in Git&#34;. Enabling it in OpenShift GitOps 1.22 takes one field in the <code>ArgoCD</code> resource. The real work is on the Git side: a write credential for Argo CD, a branch layout and a ruleset that keeps people out of the environment branches. In return you get the real YAML diff of every environment and a history that shows only the changes that actually reach it.</p>
+</div>
+</div>
+</div>]]></content:encoded></item><item><title>[Ep.21] One Chart, Many Clusters: The New Repository Layout</title><link>https://blog.stderr.at/gitopscollection/2026-12-07-one-chart-many-clusters-new-repository-layout/</link><guid isPermaLink="true">https://blog.stderr.at/gitopscollection/2026-12-07-one-chart-many-clusters-new-repository-layout/</guid><pubDate>Mon, 07 Dec 2026 00:00:00 +0100</pubDate><dc:creator>Articles by Thomas Jungbauer</dc:creator><category>OpenShift</category><category>GitOps</category><description>Move the cluster configuration from one chart folder per cluster to shared component charts, a catalog and one ApplicationSet per cluster, and learn where to enable, disable and configure every component for a single cluster or a group of clusters.</description><content:encoded><![CDATA[<div class="paragraph">
 <p>In <a href="/gitopscollection/2023-12-28-gitops-repostructure/">[Ep.2] Choosing the right Git repository structure</a> I described a folder structure that I used in many engagements and that was the basis of my recommendations: every cluster gets its own folder, and inside it a complete Helm chart for every component, even if the chart for the next cluster is the same apart from one line. I liked it because one look into <code>clusters/management-cluster/</code> told me what runs on that cluster. With one management cluster and two test clusters that was fine. However, after some years I had to think about 50 clusters, and the copies started to hurt: the same <code>Chart.yaml</code> with different dependency versions, the same <code>values.yaml</code> with, for example, one changed banner text.</p>
 </div>
 <div class="paragraph">
