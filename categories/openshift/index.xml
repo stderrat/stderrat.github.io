@@ -472,14 +472,14 @@ helm template hello apps/hello -f apps/hello/values-prod.yaml</code></pre>
 </div>
 <div class="imageblock">
 <div class="content">
-<img src="/gitopscollection/images/ep-22/branch-layout.svg" alt="Branch main with the Helm chart and its value files" width="hydrated into environment/dev and environment/prod"/>
+<img src="/gitopscollection/images/ep-22/branch-layout.svg" alt="Branch main with the Helm chart and its value files, hydrated into environment/dev and environment/prod"/>
 </div>
 <div class="title">Figure 1. One repository, two kinds of branches: people change main, Argo CD writes the environment branches</div>
 </div>
 <div class="sect2">
 <h3 id="_protect_the_environment_branches">Protect the Environment Branches</h3>
 <div class="paragraph">
-<p><strong>Argo CD should be the only one who pushes to</strong> <code>environment/*</code>.</p>
+<p><strong>Argo CD should be the only one who pushes to</strong> <code>environment/*</code>. In Step 8 we make one exception: <code>environment/prod</code> will then only be changed through a pull request.</p>
 </div>
 <div class="paragraph">
 <p>If someone fixes a value directly in a hydrated branch, the next hydration overwrites it, and in the meantime Git and the dry source tell two different stories.</p>
@@ -667,7 +667,7 @@ spec:
     syncSource:
       targetBranch: environment/prod
       path: hello
-  # no automated sync for prod: review the hydrated diff first <i class="conum" data-value="6"></i><b>(6)</b>
+  # no automated sync for prod yet: we sync manually for now and add a pull request in Step 8 <i class="conum" data-value="6"></i><b>(6)</b>
 EOF</code></pre>
 </div>
 </div>
@@ -691,11 +691,11 @@ EOF</code></pre>
 </tr>
 <tr>
 <td><i class="conum" data-value="5"></i><b>5</b></td>
-<td>The folder for the rendered manifests. It is required and must not be the repository root (<code>&#34;&#34;</code> or <code>.</code>). The hydrator never writes to the root, so a README or CI files there are safe.</td>
+<td>The folder for the rendered manifests. It is required and must not be the repository root (<code>&#34;&#34;</code> or <code>.</code>). In the root, the hydrator only writes its own <code>hydrator.metadata</code> and <code>.gitattributes</code>, so a README or CI files there are safe.</td>
 </tr>
 <tr>
 <td><i class="conum" data-value="6"></i><b>6</b></td>
-<td>Hydration still happens for prod. Only the sync waits for us.</td>
+<td>Hydration still happens for prod. Only the sync waits for us. In Step 8 we replace this simple gate with a pull request.</td>
 </tr>
 </tbody></table>
 </div>
@@ -726,7 +726,7 @@ hello-prod  Hydrated  dry=3f1c9e2...  hydrated=5e27c11...</code></pre>
 </div>
 <div class="imageblock">
 <div class="content">
-<img src="/gitopscollection/images/ep-22/argocd-hydrator-hello-apps.png" alt="Argo CD UI with hello-dev Healthy" width="Hydrated and Synced" height="and hello-prod Missing"/>
+<img src="/gitopscollection/images/ep-22/argocd-hydrator-hello-apps.png" alt="Argo CD UI with hello-dev Healthy, Hydrated and Synced, and hello-prod Missing, Hydrated and OutOfSync"/>
 </div>
 <div class="title">Figure 2. Both Applications are hydrated: hello-dev is synced from environment/dev, hello-prod waits for a manual sync</div>
 </div>
@@ -779,7 +779,7 @@ hydrator-demo-bot[bot] &lt;12345678+hydrator-demo-bot[bot]@users.noreply.github.
 </tr>
 <tr>
 <td class="tableblock halign-left valign-top"><p class="tableblock"><code>hydrator.metadata</code></p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock">JSON with the dry commit the output was rendered from: SHA, repository URL, author, subject, date and optional references to the code commit.</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">JSON with the SHA of the dry commit, the repository URL and the commands that were used for the rendering.</p></td>
 </tr>
 <tr>
 <td class="tableblock halign-left valign-top"><p class="tableblock"><code>README.md</code></p></td>
@@ -788,7 +788,7 @@ hydrator-demo-bot[bot] &lt;12345678+hydrator-demo-bot[bot]@users.noreply.github.
 </tbody>
 </table>
 <div class="paragraph">
-<p><code>hydrator.metadata</code> is the link back from &#34;what runs&#34; to &#34;who changed what&#34;. It looks similar to this:</p>
+<p>A second <code>hydrator.metadata</code> is stored in the root of the branch. It also contains the author, subject and date of the dry commit, and optional references to the code commit. This file is the link back from &#34;what runs&#34; to &#34;who changed what&#34;. It looks similar to this:</p>
 </div>
 <div class="listingblock linenums">
 <div class="content">
@@ -875,6 +875,130 @@ git log --oneline -1 origin/environment/prod</code></pre>
 </div>
 </div>
 <div class="sect1">
+<h2 id="_step_8_a_pull_request_for_production">Step 8: A Pull Request for Production</h2>
+<div class="sectionbody">
+<div class="admonitionblock tip">
+<table>
+<tbody><tr>
+<td class="icon">
+<i class="fa icon-tip" title="Tip"></i>
+</td>
+<td class="content">
+The following section is optional.
+</td>
+</tr>
+</tbody></table>
+</div>
+<div class="paragraph">
+<p>So far, the only gate for production is the manual sync. But there is another option. With <code>hydrateTo</code>, Argo CD pushes the rendered manifests to a <strong>staging branch</strong> instead, while it still syncs from <code>environment/prod</code>. The change reaches production when somebody merges it.</p>
+</div>
+<div class="imageblock">
+<div class="content">
+<img src="/gitopscollection/images/ep-22/hydrate-to-pull-request.svg" alt="Argo CD hydrates main into environment/prod-next, a pull request brings the change to environment/prod, and hello-prod is synced from there"/>
+</div>
+<div class="title">Figure 3. With hydrateTo, the rendered change waits in environment/prod-next until the pull request is merged</div>
+</div>
+<div class="paragraph">
+<p>First, adjust the rulesets, otherwise nobody can merge the pull request:</p>
+</div>
+<div class="ulist">
+<ul>
+<li>
+<p><code>hydrated-branches</code>: exclude <code>environment/prod</code> from the target branches. <code>environment/prod-next</code> is still covered by <code>environment/*</code>.</p>
+</li>
+<li>
+<p>Create a second ruleset <code>production</code> for <code>environment/prod</code> with the rules <em>Require a pull request before merging</em> (allowed merge method: <em>Merge</em>), <em>Restrict deletions</em> and <em>Block force pushes</em>. The bypass list stays empty.</p>
+</li>
+</ul>
+</div>
+<div class="paragraph">
+<p>Then add the staging branch to <code>hello-prod</code>:</p>
+</div>
+<div class="listingblock linenums">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-bash hljs" data-lang="bash">oc patch application.argoproj.io hello-prod -n openshift-gitops --type merge -p &#39;
+spec:
+  sourceHydrator:
+    hydrateTo:
+      targetBranch: environment/prod-next <i class="conum" data-value="1"></i><b>(1)</b>
+&#39;</code></pre>
+</div>
+</div>
+<div class="colist arabic">
+<table>
+<tbody><tr>
+<td><i class="conum" data-value="1"></i><b>1</b></td>
+<td>The staging branch. To this branch Argo CD pushes the rendered output.</td>
+</tr>
+</tbody></table>
+</div>
+<div class="admonitionblock note">
+<table>
+<tbody><tr>
+<td class="icon">
+<i class="fa icon-note" title="Note"></i>
+</td>
+<td class="content">
+<code>hydrateTo</code> only knows <code>targetBranch</code>. Repository and path are inherited from <code>syncSource</code>.
+</td>
+</tr>
+</tbody></table>
+</div>
+<div class="paragraph">
+<p>Change the greeting in <code>apps/hello/values-prod.yaml</code>, push it to <code>main</code> and request the hydration:</p>
+</div>
+<div class="listingblock linenums">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-bash hljs" data-lang="bash">sed -i.bak &#39;s/hello from prod/hello from prod, version 2/&#39; apps/hello/values-prod.yaml &amp;&amp; rm apps/hello/values-prod.yaml.bak
+
+git commit -am &#34;hello: new greeting for prod&#34; &amp;&amp; git push origin main
+
+oc annotate application.argoproj.io hello-prod -n openshift-gitops argocd.argoproj.io/hydrate=normal --overwrite</code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>The branch <code>environment/prod-next</code> appears with the first change of the rendered output.</p>
+</div>
+<div class="paragraph">
+<p><strong>Argo CD does not open the pull request</strong> automatically, so we do it ourselves:</p>
+</div>
+<div class="admonitionblock note">
+<table>
+<tbody><tr>
+<td class="icon">
+<i class="fa icon-note" title="Note"></i>
+</td>
+<td class="content">
+The GitOps Promoter can open and manage such pull requests automatically. This is something I will cover in a future article.
+</td>
+</tr>
+</tbody></table>
+</div>
+<div class="listingblock linenums">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-bash hljs" data-lang="bash">gh pr create --base environment/prod --head environment/prod-next \
+  --title &#34;Promote hello to prod&#34; --body &#34;Rendered manifests for prod&#34;</code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>The pull request shows the plain YAML that will change in prod. After the merge, <code>hello-prod</code> becomes <code>OutOfSync</code> and can be synced. As the review now happens in Git, you could also enable automated sync for prod. As soon as someone reviews the pull request and merges it, the change reaches production.</p>
+</div>
+<div class="admonitionblock tip">
+<table>
+<tbody><tr>
+<td class="icon">
+<i class="fa icon-tip" title="Tip"></i>
+</td>
+<td class="content">
+Use a merge commit and not a squash merge. <code>environment/prod-next</code> is a long-living branch, and squashing lets the two branches diverge.
+</td>
+</tr>
+</tbody></table>
+</div>
+<hr/>
+</div>
+</div>
+<div class="sect1">
 <h2 id="_things_to_keep_in_mind">Things to Keep in Mind</h2>
 <div class="sectionbody">
 <div class="ulist">
@@ -905,7 +1029,7 @@ git log --oneline -1 origin/environment/prod</code></pre>
 <h2 id="_summary">Summary</h2>
 <div class="sectionbody">
 <div class="paragraph">
-<p>The Source Hydrator moves rendering from &#34;somewhere during the sync&#34; to &#34;once per commit, stored in Git&#34;. Enabling it in OpenShift GitOps 1.22 takes one field in the <code>ArgoCD</code> resource. The real work is on the Git side: a write credential for Argo CD, a branch layout and a ruleset that keeps people out of the environment branches. In return you get the real YAML diff of every environment and a history that shows only the changes that actually reach it.</p>
+<p>The Source Hydrator moves rendering from &#34;somewhere during the sync&#34; to &#34;once per commit, stored in Git&#34;. Enabling it in OpenShift GitOps 1.22 takes one field in the <code>ArgoCD</code> resource. The real work is on the Git side: a write credential for Argo CD, a branch layout and a ruleset that keeps people out of the environment branches. For production, <code>hydrateTo</code> adds a staging branch in front of the real one. The rendered change is then reviewed and merged in a pull request before Argo CD can sync it. In return you get the real YAML diff of every environment and a history that shows only the changes that actually reach it.</p>
 </div>
 </div>
 </div>]]></content:encoded></item><item><title>[Ep.21] One Chart, Many Clusters: The New Repository Layout</title><link>https://blog.stderr.at/gitopscollection/2026-12-07-one-chart-many-clusters-new-repository-layout/</link><guid isPermaLink="true">https://blog.stderr.at/gitopscollection/2026-12-07-one-chart-many-clusters-new-repository-layout/</guid><pubDate>Mon, 07 Dec 2026 00:00:00 +0100</pubDate><dc:creator>Articles by Thomas Jungbauer</dc:creator><category>OpenShift</category><category>GitOps</category><description>Move the cluster configuration from one chart folder per cluster to shared component charts, a catalog and one ApplicationSet per cluster, and learn where to enable, disable and configure every component for a single cluster or a group of clusters.</description><content:encoded><![CDATA[<div class="paragraph">
@@ -4193,6 +4317,18 @@ The diagrams in this article have been manually drawn on a whiteboard. AI then g
 <div class="paragraph">
 <p>For each of them I will explain what it actually is, how the data flows, and how to set it up step by step.</p>
 </div>
+<div class="admonitionblock note">
+<table>
+<tbody><tr>
+<td class="icon">
+<i class="fa icon-note" title="Note"></i>
+</td>
+<td class="content">
+<strong>Update December 2026:</strong> The Argo CD Agent integration is generally available with Advanced Cluster Management 5.0. This article was written for ACM 2.17, where the Agent mode was still Technology Preview.
+</td>
+</tr>
+</tbody></table>
+</div>
 <div class="paragraph">
 <p>The topic turned out to be too big for a single article, so I have split it into multiple parts and maybe I should have split into even more. This is the second part:</p>
 </div>
@@ -4216,7 +4352,7 @@ The diagrams in this article have been manually drawn on a whiteboard. AI then g
 <i class="fa icon-note" title="Note"></i>
 </td>
 <td class="content">
-Everything in this series was written against <strong>OpenShift GitOps 1.22</strong> (Argo CD 3.5) and <strong>Advanced Cluster Management 2.17</strong> (Open Cluster Management). Technology Preview and GA states move quickly in both products, so check the release notes of your versions before you commit to a design.
+Everything in this series was written against <strong>OpenShift GitOps 1.22</strong> (Argo CD 3.5) and <strong>Advanced Cluster Management 2.17</strong> (Open Cluster Management). Since <strong>Advanced Cluster Management 5.0</strong> the Argo CD Agent integration is generally available.
 </td>
 </tr>
 </tbody></table>
@@ -7783,7 +7919,7 @@ oc get applications.argoproj.io -n openshift-gitops</code></pre>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Status in ACM 2.17</p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock">GA, default</p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock">GA</p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Technology Preview (GA in ACM 5.0)</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Technology Preview (GA since ACM 5.0)</p></td>
 </tr>
 <tr>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Where Argo CD reconciles</p></td>
@@ -7831,7 +7967,7 @@ oc get applications.argoproj.io -n openshift-gitops</code></pre>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Can be mixed with push on the same hub instance</p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock">–</p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Yes (unless the add-on is enabled)</p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Not in the ACM 2.17 documented setup (hub controller disabled)</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Hybrid architecture GA since OpenShift GitOps 1.22 and ACM 5.0</p></td>
 </tr>
 </tbody>
 </table>
@@ -7845,6 +7981,18 @@ oc get applications.argoproj.io -n openshift-gitops</code></pre>
 </div>
 <div class="paragraph">
 <p>Always keep in mind:</p>
+</div>
+<div class="admonitionblock note">
+<table>
+<tbody><tr>
+<td class="icon">
+<i class="fa icon-note" title="Note"></i>
+</td>
+<td class="content">
+<strong>Update December 2026:</strong> The Argo CD Agent integration is generally available with Advanced Cluster Management 5.0. This article was written for ACM 2.17, where the Agent mode was still Technology Preview.
+</td>
+</tr>
+</tbody></table>
 </div>
 <div class="ulist">
 <ul>

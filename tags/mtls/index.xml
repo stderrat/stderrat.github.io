@@ -2,6 +2,36 @@
 <p>OpenShift GitOps based on Argo CD is a powerful tool to manage the infrastructure and applications on an OpenShift cluster. Initially, there were two ways of deployment: centralized and decentralized (or distributed). Both methods had their own advantages and disadvantages. The choice was mainly between scalability and centralization.
 With OpenShift GitOps v1.19, the Argo CD Agent was finally generally available. This agent tries to solve this problem by bringing the best of both worlds together. In this quite long article, I will show you how to install and configure the Argo CD Agent with OpenShift GitOps using hub and spoke architecture.</p>
 </div>
+<div class="admonitionblock note">
+<table>
+<tbody><tr>
+<td class="icon">
+<i class="fa icon-note" title="Note"></i>
+</td>
+<td class="content">
+<div class="paragraph">
+<p><strong>Update December 2026:</strong> This article was initially written for OpenShift GitOps 1.19. Three things have changed since then:</p>
+</div>
+<div class="ulist">
+<ul>
+<li>
+<p>The Principal can run next to an active application controller (hybrid architecture, documented since 1.22).</p>
+</li>
+<li>
+<p>New Agents can register themselves at the Principal (1.23), see <a href="#_agent_self_registration">Agent Self-Registration</a>.</p>
+</li>
+<li>
+<p>SPIFFE/SPIRE can replace the manually managed certificates between Agent and Principal (1.23, Technology Preview).</p>
+</li>
+</ul>
+</div>
+<div class="paragraph">
+<p>The installation steps below are still valid.</p>
+</div>
+</td>
+</tr>
+</tbody></table>
+</div>
 <div class="sect1">
 <h2 id="_classic_deployment_models">Classic Deployment Models:</h2>
 <div class="sectionbody">
@@ -69,7 +99,7 @@ I often saw or used this model for the application deployment.
 <p>Each Argo CD Agent on a cluster manages the local Argo CD instance and ensures that applications, AppProjects, and secrets remain synchronized with their source of truth.</p>
 </div>
 <div class="paragraph">
-<p>The official documentation describes a comparison between the classic deployment models and the Argo CD Agent: <a href="https://docs.redhat.com/en/documentation/red_hat_openshift_gitops/1.19/html/argo_cd_agent_architecture/argocd-agent-architecture#gitops-architecture-argocd-agent-comparison_argocd-agent-architecture-overview" rel="noopener" target="_blank">GitOps Architecture - Argo CD Agent Comparison</a></p>
+<p>The official documentation describes a comparison between the classic deployment models and the Argo CD Agent: <a href="https://docs.redhat.com/en/documentation/red_hat_openshift_gitops/1.23/html/argo_cd_agent_architecture/argocd-agent-architecture#gitops-architecture-argocd-agent-comparison_argocd-agent-architecture-overview" rel="noopener" target="_blank">GitOps Architecture - Argo CD Agent Comparison</a></p>
 </div>
 <div class="sect2">
 <h3 id="_argo_cd_agent_modes">Argo CD Agent Modes</h3>
@@ -155,7 +185,7 @@ The certificate must be created and managed by the user.
 <p>The installation of both is done differently. But before we dive into the installation, let’s have a look at the terminology to understand the different components and their roles.</p>
 </div>
 <div class="paragraph">
-<p>This is a quote from the official documentation (<a href="https://docs.redhat.com/en/documentation/red_hat_openshift_gitops/1.19/html/argo_cd_agent_installation/argocd-agent-installation#gitops-argocd-agent-terminologiest_argocd-agent-installation" rel="noopener" target="_blank">Argo CD Agent Terminologies</a>)</p>
+<p>This is a quote from the official documentation (<a href="https://docs.redhat.com/en/documentation/red_hat_openshift_gitops/1.23/html/argo_cd_agent_installation/argocd-agent-installation#gitops-argocd-agent-terminologiest_argocd-agent-installation" rel="noopener" target="_blank">Argo CD Agent Terminologies</a>)</p>
 </div>
 <div class="ulist">
 <ul>
@@ -273,8 +303,7 @@ Because of my main focus on OpenShift GitOps, we will try to deploy cluster conf
 <div class="sect2">
 <h3 id="_activate_the_principal_component">Activate the Principal Component</h3>
 <div class="paragraph">
-<p>To activate the Principal components we first need a cluster (the Hub) where OpenShift GitOps is installed. On this cluster, there might be a running instance of Argo CD already.
-However, at this time an existing Argo CD <strong>cannot</strong> be used. Instead, a new Argo CD instance must be created.  (This is because the controller must not be activated)</p>
+<p>To activate the Principal component we first need a cluster (the Hub) where OpenShift GitOps is installed. In this article I create a new, dedicated Argo CD instance with a disabled application controller. This is the cleanest way to start.</p>
 </div>
 <div class="paragraph">
 <p>In my case, I will install the Principal component in the namespace <strong>argocd-principal</strong>.</p>
@@ -282,14 +311,14 @@ However, at this time an existing Argo CD <strong>cannot</strong> be used. Inste
 <div class="paragraph">
 <p>To create an Argo CD instance we need to create the following configuration:</p>
 </div>
-<div class="admonitionblock caution">
+<div class="admonitionblock note">
 <table>
 <tbody><tr>
 <td class="icon">
-<i class="fa icon-caution" title="Caution"></i>
+<i class="fa icon-note" title="Note"></i>
 </td>
 <td class="content">
-At this very stage, the principal component must be installed in a separate Argo CD instance, since the controller must not be activated. Therefore we create a new Argo CD instance in a new namespace.
+Since OpenShift GitOps 1.22 a dedicated instance is no longer mandatory. See <a href="#_separate_argo_cd_instance">Separate Argo CD Instance</a> for the hybrid architecture.*
 </td>
 </tr>
 </tbody></table>
@@ -396,6 +425,17 @@ The Pod is failing at the moment because the different secrets for authenticatio
 <pre class="highlightjs highlight"><code class="language-bash hljs" data-lang="bash">Route: hub-gitops-agent-principal
 Hostname: https://hub-gitops-agent-principal-argocd-principal.apps.ocp.aws.ispworld.at
 Service: hub-gitops-agent-principal</code></pre>
+</div>
+</div>
+</div>
+<div class="sect2">
+<h3 id="_create_the_agent_namespace_on_the_hub_cluster">Create the Agent Namespace on the Hub Cluster</h3>
+<div class="paragraph">
+<p>The Principal maps a namespace on the hub to an Agent. The namespace must have exactly the same name as the Agent:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-bash hljs" data-lang="bash">oc create namespace argocd-agent-bm01 --context aws</code></pre>
 </div>
 </div>
 </div>
@@ -1157,6 +1197,287 @@ argocd-agent-bm01   branding-banner          Synced        Healthy</code></pre>
 </div>
 </div>
 <div class="sect1">
+<h2 id="_agent_self_registration">Agent Self-Registration</h2>
+<div class="sectionbody">
+<div class="paragraph">
+<p>For every Agent we had to run <code>argocd-agentctl agent create</code> on the hub. For two clusters this is fine, for fifty it is not. Since <strong>OpenShift GitOps 1.23</strong> the Principal can do this for us: when an Agent connects for the first time with valid credentials, the Principal creates the cluster secret automatically.</p>
+</div>
+<div class="paragraph">
+<p>What does <strong>not</strong> change is the authentication. Every Agent still needs the CA and its own client certificate before it can connect.</p>
+</div>
+<table class="tableblock frame-all grid-all stretch">
+<colgroup>
+<col style="width: 60%;"/>
+<col style="width: 20%;"/>
+<col style="width: 20%;"/>
+</colgroup>
+<thead>
+<tr>
+<th class="tableblock halign-left valign-top">Step per Agent</th>
+<th class="tableblock halign-left valign-top">Manual</th>
+<th class="tableblock halign-left valign-top">Self-registration</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Create the namespace on the hub (namespace-based mapping)</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Yes</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Yes</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Add the namespace to <code>sourceNamespaces</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Yes</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Yes</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>argocd-agentctl agent create</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Yes</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><strong>No</strong></p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>argocd-agentctl pki propagate</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Yes</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Yes</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>argocd-agentctl pki issue agent</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Yes</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Yes</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Install the Agent</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Yes</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Yes</p></td>
+</tr>
+</tbody>
+</table>
+<div class="sect2">
+<h3 id="_create_the_shared_client_certificate">Create the Shared Client Certificate</h3>
+<div class="paragraph">
+<p>All self-registered cluster secrets use the same client certificate. Argo CD needs it to authenticate at the resource proxy. The individual Agent is identified by a JWT token, which the Principal issues and stores in the cluster secret.</p>
+</div>
+<div class="paragraph">
+<p>Create the certificate once on the hub. Use the <code>argocd-agentctl</code> version that belongs to OpenShift GitOps 1.23, older versions might not know this command:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-bash hljs" data-lang="bash">argocd-agentctl pki issue shared-client \
+  --principal-context &lt;kubernetes context name of the hub cluster&gt; \
+  --principal-namespace argocd-principal \
+  --upsert <i class="conum" data-value="1"></i><b>(1)</b></code></pre>
+</div>
+</div>
+<div class="colist arabic">
+<table>
+<tbody><tr>
+<td><i class="conum" data-value="1"></i><b>1</b></td>
+<td>Replaces the certificate if it already exists.</td>
+</tr>
+</tbody></table>
+</div>
+<div class="paragraph">
+<p>This creates the secret <strong>argocd-principal/argocd-agent-shared-client-tls</strong>.</p>
+</div>
+<div class="admonitionblock caution">
+<table>
+<tbody><tr>
+<td class="icon">
+<i class="fa icon-caution" title="Caution"></i>
+</td>
+<td class="content">
+The tool itself marks this command as <code>NON-PROD</code>, as it does for the other <code>pki</code> commands. For production, issue the certificate with your own PKI and store it in a secret with the keys <code>tls.crt</code>, <code>tls.key</code> and <code>ca.crt</code>. It must be trusted by the CA of the resource proxy.
+</td>
+</tr>
+</tbody></table>
+</div>
+</div>
+<div class="sect2">
+<h3 id="_enable_self_registration_on_the_principal">Enable Self-Registration on the Principal</h3>
+<div class="paragraph">
+<p>Extend the Argo CD resource on the hub. We also prepare the namespace for a second Agent called <strong>argocd-agent-bm02</strong>:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-yaml hljs" data-lang="yaml">apiVersion: argoproj.io/v1beta1
+kind: ArgoCD
+metadata:
+  name: hub-argocd
+  namespace: argocd-principal
+spec:
+  controller:
+    enabled: false
+  argoCDAgent:
+    principal:
+      enabled: true
+      auth: &#34;mtls:CN=([^,]+)&#34;
+      logLevel: &#34;info&#34;
+      namespace:
+        allowedNamespaces:
+          - &#34;*&#34;
+      tls:
+        insecureGenerate: false
+      jwt:
+        insecureGenerate: false
+      selfRegistration:
+        enabled: true <i class="conum" data-value="1"></i><b>(1)</b>
+        clientCertSecretName: argocd-agent-shared-client-tls <i class="conum" data-value="2"></i><b>(2)</b>
+        clusterSecretLabels: <i class="conum" data-value="3"></i><b>(3)</b>
+          env: lab
+      server:
+        route:
+          enabled: true
+  sourceNamespaces:
+    - &#34;argocd-agent-bm01&#34;
+    - &#34;argocd-agent-bm02&#34; <i class="conum" data-value="4"></i><b>(4)</b></code></pre>
+</div>
+</div>
+<div class="colist arabic">
+<table>
+<tbody><tr>
+<td><i class="conum" data-value="1"></i><b>1</b></td>
+<td>The default is <code>false</code>.</td>
+</tr>
+<tr>
+<td><i class="conum" data-value="2"></i><b>2</b></td>
+<td>The secret we have just created. Mandatory when self-registration is enabled.</td>
+</tr>
+<tr>
+<td><i class="conum" data-value="3"></i><b>3</b></td>
+<td>Optional: labels for the generated cluster secrets. Useful for the cluster generator of an ApplicationSet.</td>
+</tr>
+<tr>
+<td><i class="conum" data-value="4"></i><b>4</b></td>
+<td>Self-registration does not touch <code>sourceNamespaces</code>. The new namespace must be added here.</td>
+</tr>
+</tbody></table>
+</div>
+<div class="paragraph">
+<p>Create the namespace and allow it in the AppProject:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-bash hljs" data-lang="bash">oc create namespace argocd-agent-bm02 --context aws
+
+oc patch appproject default -n argocd-principal --type=&#39;merge&#39; \
+  -p &#39;{&#34;spec&#34;: {&#34;sourceNamespaces&#34;: [&#34;argocd-agent-bm01&#34;, &#34;argocd-agent-bm02&#34;]}}&#39; --context aws</code></pre>
+</div>
+</div>
+</div>
+<div class="sect2">
+<h3 id="_connect_a_new_agent">Connect a New Agent</h3>
+<div class="paragraph">
+<p>On the new spoke cluster (context <strong>bm02</strong>) we prepare the namespace and the certificates as before, but we skip <code>argocd-agentctl agent create</code>:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-bash hljs" data-lang="bash">oc create namespace argocd-agent-bm02 --context bm02
+
+argocd-agentctl pki propagate \
+  --agent-context bm02 \
+  --principal-context aws \
+  --principal-namespace argocd-principal \
+  --agent-namespace argocd-agent-bm02
+
+argocd-agentctl pki issue agent &#34;argocd-agent-bm02&#34; \
+  --principal-context aws \
+  --agent-context bm02 \
+  --agent-namespace argocd-agent-bm02 \
+  --principal-namespace argocd-principal</code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>The GitOps Subscription on the spoke needs the same environment variables as described above. This time I install the Agent with the Argo CD resource instead of the Helm Chart. The Operator then also allows the Agent to access Redis, so we do not need our own NetworkPolicy:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-yaml hljs" data-lang="yaml">apiVersion: argoproj.io/v1beta1
+kind: ArgoCD
+metadata:
+  name: agent-argocd
+  namespace: argocd-agent-bm02
+spec:
+  server:
+    enabled: false
+  argoCDAgent:
+    agent:
+      enabled: true
+      client:
+        keepAliveInterval: 50s
+        mode: managed
+        principalServerAddress: &#34;&lt;YOUR PRINCIPAL HOSTNAME&gt;&#34; <i class="conum" data-value="1"></i><b>(1)</b>
+        principalServerPort: &#34;443&#34;
+      logLevel: &#34;info&#34;
+      creds: &#34;mtls:any&#34;
+      redis:
+        serverAddress: &#34;agent-argocd-redis:6379&#34; <i class="conum" data-value="2"></i><b>(2)</b>
+      tls:
+        insecure: false
+        rootCASecretName: argocd-agent-ca
+        secretName: argocd-agent-client-tls</code></pre>
+</div>
+</div>
+<div class="colist arabic">
+<table>
+<tbody><tr>
+<td><i class="conum" data-value="1"></i><b>1</b></td>
+<td>The <code>spec.host</code> setting of the Principal’s route.</td>
+</tr>
+<tr>
+<td><i class="conum" data-value="2"></i><b>2</b></td>
+<td>Based on <code>&lt;instance name&gt;-redis</code>.</td>
+</tr>
+</tbody></table>
+</div>
+</div>
+<div class="sect2">
+<h3 id="_verify_the_self_registration">Verify the Self-Registration</h3>
+<div class="paragraph">
+<p>As soon as the Agent has connected, the cluster secret appears on the hub:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-bash hljs" data-lang="bash">oc get secrets -n argocd-principal --context aws \
+  -l argocd-agent.argoproj-labs.io/self-registered-cluster=true</code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>The secret is called <strong>cluster-argocd-agent-bm02</strong>. The logs of the Principal should show the registration as well (example from the official documentation):</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-bash hljs" data-lang="bash">oc logs -n argocd-principal deployment/hub-argocd-agent-principal --context aws | grep &#34;self-registered&#34;</code></pre>
+</div>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-text hljs" data-lang="text">INFO Creating self-registered cluster secret for agent agent=my-agent
+INFO Successfully created self-registered cluster secret with shared client cert and bearer token</code></pre>
+</div>
+</div>
+</div>
+<div class="sect2">
+<h3 id="_what_to_keep_in_mind">What to Keep in Mind</h3>
+<div class="ulist">
+<ul>
+<li>
+<p><strong>Whoever has a valid certificate can register.</strong> With self-registration your CA decides which cluster joins the fleet. Restrict access to the secrets <code>argocd-agent-ca</code>, <code>argocd-agent-shared-client-tls</code> and <code>argocd-agent-jwt</code>.</p>
+</li>
+<li>
+<p><strong>Existing Agents stay as they are.</strong> Cluster secrets created with <code>argocd-agentctl agent create</code> are never modified. Both variants can be mixed.</p>
+</li>
+<li>
+<p><strong>The shared certificate expires.</strong> <code>argocd-agentctl</code> issues it for 180 days by default (<code>--days</code>). Since all self-registered Agents use it, monitor the expiry date. After a renewal the Principal updates a cluster secret the next time the Agent connects.</p>
+</li>
+<li>
+<p><strong>JWT key rotation is covered.</strong> If the signing key changes, the Principal refreshes the token on the next connection of the Agent.</p>
+</li>
+</ul>
+</div>
+<hr/>
+</div>
+</div>
+</div>
+<div class="sect1">
 <h2 id="_troubleshooting">Troubleshooting</h2>
 <div class="sectionbody">
 <div class="paragraph">
@@ -1198,7 +1519,7 @@ argocd-agent-bm01   branding-banner          Synced        Healthy</code></pre>
 <div class="sect2">
 <h3 id="_redis_errors_in_the_principal_pod">Redis Errors in the Principal Pod</h3>
 <div class="paragraph">
-<p>When you see errors like the following in the logs of the Principal pod, ensure that the Argo CD instance does not have the controller enabled in that namespace (set <code>spec.controller.enabled: false</code>). Hopefully, this will change in the future.</p>
+<p>When you see errors like the following in the logs of the Principal pod, ensure that the Argo CD instance does not have the controller enabled in that namespace (set <code>spec.controller.enabled: false</code>). If you need the controller on the hub, use the hybrid architecture described in <a href="#_separate_argo_cd_instance">Separate Argo CD Instance</a>.</p>
 </div>
 <div class="listingblock">
 <div class="content">
@@ -1212,19 +1533,39 @@ argocd-agent-bm01   branding-banner          Synced        Healthy</code></pre>
 <div class="sect1">
 <h2 id="_limitations">Limitations</h2>
 <div class="sectionbody">
+<div class="sect2">
+<h3 id="_separate_argo_cd_instance">Separate Argo CD Instance</h3>
 <div class="paragraph">
-<p>While the Argo CD Agent brings significant improvements, there are some limitations to be aware of:</p>
+<p>Until OpenShift GitOps 1.21 I had to write here that the Principal <strong>cannot</strong> be installed next to an active application controller. This has changed: the 1.22 documentation introduced the <a href="https://docs.redhat.com/en/documentation/red_hat_openshift_gitops/1.23/reference-hybrid_architecture_overview_1" rel="noopener" target="_blank">hybrid architecture</a>, where push and Agent run in the same Argo CD instance. It has some conditions:</p>
+</div>
+<div class="ulist">
+<ul>
+<li>
+<p>The Agent must run in <strong>managed</strong> mode with destination-based mapping.</p>
+</li>
+<li>
+<p>The same label selector (for example <code>argocd-agent=true</code>) must be configured on the Principal and on the Agent. Without it, the Principal processes all Argo CD resources in the namespaces it watches, including your existing Applications.</p>
+</li>
+<li>
+<p>The cluster secret needs the annotation <code>argocd.argoproj.io/skip-reconcile: &#34;true&#34;</code>, so that the hub controller leaves these Applications alone. <code>argocd-agentctl agent create</code> and the self-registration both set it.</p>
+</li>
+</ul>
+</div>
 </div>
 <div class="sect2">
-<h3 id="_separate_argo_cd_instance_required">Separate Argo CD Instance Required</h3>
+<h3 id="_certificate_management">Certificate Management</h3>
 <div class="paragraph">
-<p>Currently, the Principal component <strong>cannot</strong> be installed alongside an existing Argo CD instance where the application controller is enabled. You must create a separate Argo CD instance with the controller disabled (<code>spec.controller.enabled: false</code>). To me, this is one of the biggest limitations. However, this will be addressed in the future and is tracked in the issue: <a class="bare" href="https://github.com/argoproj-labs/argocd-agent/issues/708">https://github.com/argoproj-labs/argocd-agent/issues/708</a></p>
+<p>The certificates between Agent and Principal are still your responsibility, and self-registration does not change that. OpenShift GitOps 1.23 improves two things:</p>
 </div>
-</div>
-<div class="sect2">
-<h3 id="_manual_certificate_management">Manual Certificate Management</h3>
-<div class="paragraph">
-<p>The mTLS certificates must be created and managed manually by the user. There is no automatic certificate rotation or renewal. For production environments, you should integrate with your organization’s PKI infrastructure and implement a certificate rotation strategy.</p>
+<div class="ulist">
+<ul>
+<li>
+<p>The Principal reloads its TLS certificate without a restart, which helps with short-lived certificates.</p>
+</li>
+<li>
+<p>With <a href="https://docs.redhat.com/en/documentation/red_hat_openshift_gitops/1.23/install-spiffe_or_spire_authentication_overview" rel="noopener" target="_blank">SPIFFE/SPIRE</a> the certificates are issued and rotated automatically. This is <strong>Technology Preview</strong>, so not for production yet.</p>
+</li>
+</ul>
 </div>
 <hr/>
 </div>
